@@ -1,0 +1,38 @@
+Saya akan memberikan screenshot referensi desain website.
+
+Analisis screenshot tersebut dan buatkan `design-system.md`.
+
+Jadikan screenshot sebagai referensi visual, bukan sesuatu yang harus disalin secara pixel-perfect.
+
+Selain menganalisis visual, buat juga aturan responsive yang masuk akal untuk implementasi website.
+
+Analisis:
+
+* Design direction
+* Color palette
+* Typography
+* Spacing
+* Border radius
+* Shadow
+* Button
+* Form
+* Card
+* Navigation
+* Table
+* Modal
+* Layout
+* Responsive behavior
+
+Untuk responsive, tentukan bagaimana setiap komponen sebaiknya beradaptasi pada:
+
+* Mobile
+* Tablet
+* Desktop
+
+Jika hanya tersedia screenshot desktop, jangan menganggap layout desktop harus dipertahankan di mobile. Buat keputusan responsive berdasarkan UX dan fungsi komponen.
+
+Gunakan pendekatan mobile-first.
+
+Jika ada detail yang tidak dapat diketahui dari gambar, buat asumsi yang masuk akal dan tandai sebagai asumsi.
+
+Output berupa isi file `design-system.md`.
