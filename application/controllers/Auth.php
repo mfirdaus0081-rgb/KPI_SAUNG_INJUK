@@ -26,16 +26,16 @@ class Auth extends CI_Controller
                 $password = (string)$this->input->post('password');
                 $ip = $this->input->ip_address();
 
-                // Rate limit: 5 kali gagal -> tunggu 15 menit (kunci per username)
-                $attempts = $this->Auth_model->countRecentAttempts($username, 15);
+                // Rate limit: 5 kali gagal -> tunggu 15 menit (kunci per kombinasi username + IP)
+                $attempts = $this->Auth_model->countRecentAttempts($username, $ip, 15);
                 if ($attempts >= 5) {
-                    $wait = $this->Auth_model->minutesUntilUnlock($username, 15);
+                    $wait = $this->Auth_model->minutesUntilUnlock($username, $ip, 15);
                     $data['error'] = 'Terlalu banyak percobaan. Coba lagi ' . $wait . ' menit.';
                 } else {
                     $user = $this->Auth_model->getByUsername($username);
                     $passwordOk = $user && !empty($user['password_hash']) && password_verify($password, $user['password_hash']);
                     if ($passwordOk) {
-                        $this->Auth_model->clearAttempts($username);
+                        $this->Auth_model->clearAttempts($username, $ip);
                         // Regenerasi session saat login
                         $this->session->sess_regenerate(true);
                         $this->session->set_userdata('user', [
@@ -48,6 +48,7 @@ class Auth extends CI_Controller
                             'regu_id' => isset($user['regu_id']) && $user['regu_id'] !== null ? (int)$user['regu_id'] : null,
                             'jabatan_id' => isset($user['jabatan_id']) && $user['jabatan_id'] !== null ? (int)$user['jabatan_id'] : null,
                         ]);
+                        log_message('info', 'Login berhasil untuk username ' . $username . ' dari IP ' . $ip);
                         redirect('dashboard');
                         return;
                     }
@@ -56,12 +57,15 @@ class Auth extends CI_Controller
                     if ($user) {
                         $this->Auth_model->recordAttempt($username, $ip);
                         $attemptsNow = $attempts + 1;
+                        log_message('info', 'Login gagal untuk username ' . $username . ' dari IP ' . $ip);
                         if ($attemptsNow >= 5) {
                             $data['error'] = 'Terlalu banyak percobaan. Coba lagi 15 menit.';
                         } else {
                             $data['error'] = 'NIK atau password salah.';
                         }
                     } else {
+                        // Username tidak dikenal: tetap pesan generik, jangan catat untuk hindari enumerasi/lock tak sengaja
+                        log_message('info', 'Login gagal (username tidak dikenal) dari IP ' . $ip);
                         $data['error'] = 'NIK atau password salah.';
                     }
                 }
@@ -73,6 +77,16 @@ class Auth extends CI_Controller
 
     public function logout()
     {
+        // Logout hanya via POST + CSRF untuk mencegah logout CSRF
+        if (strtolower($this->input->method()) !== 'post') {
+            show_error('Metode tidak diizinkan.', 405);
+            return;
+        }
+
+        $user = $this->session->userdata('user');
+        $username = $user && isset($user['username']) ? $user['username'] : 'unknown';
+        log_message('info', 'Logout username ' . $username);
+
         // Hancurkan session saat logout
         $this->session->sess_destroy();
         redirect('login');
@@ -99,6 +113,10 @@ class Auth extends CI_Controller
                 } else {
                     $hash = password_hash((string)$this->input->post('password_baru'), PASSWORD_DEFAULT);
                     $this->Auth_model->updatePassword($user['id'], $hash);
+                    // Regenerasi session setelah ganti password (invalidasi ID sesi lama)
+                    $this->session->sess_regenerate(true);
+                    $this->session->set_userdata('user', $user);
+                    log_message('info', 'Password diubah untuk user_id ' . (int)$user['id'] . ' (' . $user['username'] . ')');
                     $data['success'] = 'Password berhasil diubah.';
                 }
             }

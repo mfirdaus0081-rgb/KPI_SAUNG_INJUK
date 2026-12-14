@@ -15,6 +15,18 @@ defined('SHOW_DEBUG_BACKTRACE') OR define('SHOW_DEBUG_BACKTRACE', TRUE);
 
 /*
 |--------------------------------------------------------------------------
+| Domain constants
+|--------------------------------------------------------------------------
+|
+| Satu sumber kebenaran untuk identitas jabatan yang dipakai logika KPI.
+| Gunakan lookup nama (bukan id auto increment) agar aman saat master diimpor
+| ulang dengan ID berbeda (A-18/A-38).
+|
+*/
+defined('JABATAN_KEPALA_CABANG') OR define('JABATAN_KEPALA_CABANG', 'Kepala Cabang');
+
+/*
+|--------------------------------------------------------------------------
 | File and Directory Modes
 |--------------------------------------------------------------------------
 |

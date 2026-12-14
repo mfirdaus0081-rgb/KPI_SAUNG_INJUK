@@ -5,6 +5,8 @@ USE kpi_saunginjuk;
 
 SET FOREIGN_KEY_CHECKS=0;
 DROP TABLE IF EXISTS login_attempts;
+DROP TABLE IF EXISTS kpi_audit_log;
+DROP TABLE IF EXISTS pengesahan_riwayat;
 DROP TABLE IF EXISTS pengesahan;
 DROP TABLE IF EXISTS feedback;
 DROP TABLE IF EXISTS kpi_realisasi;
@@ -72,7 +74,10 @@ CREATE TABLE kpi_realisasi (
   CONSTRAINT fk_real_karyawan FOREIGN KEY (karyawan_id) REFERENCES karyawan(id),
   CONSTRAINT fk_real_indikator FOREIGN KEY (indikator_id) REFERENCES kpi_indikator(id),
   CONSTRAINT fk_real_penginput FOREIGN KEY (diinput_oleh) REFERENCES pengguna(id),
-  KEY idx_real_periode (karyawan_id, indikator_id, tanggal)
+  UNIQUE KEY uq_real_karyawan_indikator_tanggal (karyawan_id, indikator_id, tanggal),
+  KEY idx_real_karyawan_tanggal (karyawan_id, tanggal),
+  KEY idx_real_indikator_tanggal (indikator_id, tanggal),
+  KEY idx_real_tanggal (tanggal)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE feedback (
@@ -94,10 +99,27 @@ CREATE TABLE pengesahan (
   karyawan_id INT NOT NULL,
   disahkan_oleh INT NOT NULL,
   catatan TEXT NULL,
+  -- 'disahkan' = periode terkunci; 'dibuka' = Pemilik membuka kembali.
+  status ENUM('disahkan','dibuka') NOT NULL DEFAULT 'disahkan',
   disahkan_pada DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_sah_karyawan FOREIGN KEY (karyawan_id) REFERENCES karyawan(id),
   CONSTRAINT fk_sah_oleh FOREIGN KEY (disahkan_oleh) REFERENCES pengguna(id),
   UNIQUE KEY uq_sah (periode, karyawan_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Riwayat setiap aksi pengesahan/buka kembali (A-15/A-16/A-28).
+CREATE TABLE pengesahan_riwayat (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  periode CHAR(7) NOT NULL,
+  karyawan_id INT NOT NULL,
+  aksi ENUM('sahkan','buka_kembali') NOT NULL,
+  pengguna_id INT NOT NULL,
+  catatan TEXT NULL,
+  dibuat_pada DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_riwayat_karyawan FOREIGN KEY (karyawan_id) REFERENCES karyawan(id),
+  CONSTRAINT fk_riwayat_pengguna FOREIGN KEY (pengguna_id) REFERENCES pengguna(id),
+  KEY idx_riwayat_periode (periode, id),
+  KEY idx_riwayat_karyawan_periode (karyawan_id, periode)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE login_attempts (
@@ -106,6 +128,26 @@ CREATE TABLE login_attempts (
   ip_address VARCHAR(45) NOT NULL,
   attempted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_login_attempt (username, attempted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Audit trail perubahan data (realisasi/pengesahan). Tanpa data sensitif.
+CREATE TABLE kpi_audit_log (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  entitas VARCHAR(50) NOT NULL,
+  entitas_id INT NULL,
+  aksi VARCHAR(20) NOT NULL,
+  periode CHAR(7) NULL,
+  karyawan_id INT NULL,
+  pengguna_id INT NOT NULL,
+  alasan TEXT NULL,
+  data_lama TEXT NULL,
+  data_baru TEXT NULL,
+  dibuat_pada DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_audit_karyawan FOREIGN KEY (karyawan_id) REFERENCES karyawan(id),
+  CONSTRAINT fk_audit_pengguna FOREIGN KEY (pengguna_id) REFERENCES pengguna(id),
+  KEY idx_audit_entitas (entitas, entitas_id),
+  KEY idx_audit_periode (periode),
+  KEY idx_audit_karyawan_periode (karyawan_id, periode)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ===== MASTER DATA =====

@@ -330,7 +330,9 @@ $config['cache_query_string'] = FALSE;
 | https://codeigniter.com/userguide3/libraries/encryption.html
 |
 */
-$config['encryption_key'] = 'f23d11cccf2d5b014e33500e81b89b9c';
+// Kunci enkripsi: ambil dari env CI_ENCRYPTION_KEY untuk deployment.
+// Fallback default hanya untuk kemudahan lokal; WAJIB ganti via env di produksi.
+$config['encryption_key'] = getenv('CI_ENCRYPTION_KEY') !== false ? getenv('CI_ENCRYPTION_KEY') : 'f23d11cccf2d5b014e33500e81b89b9c';
 
 /*
 |--------------------------------------------------------------------------
@@ -412,10 +414,15 @@ $config['sess_regenerate_destroy'] = TRUE;
 |       'cookie_httponly') will also affect sessions.
 |
 */
+$__isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+	|| (isset($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443)
+	|| (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
 $config['cookie_prefix']	= '';
 $config['cookie_domain']	= '';
 $config['cookie_path']		= '/';
-$config['cookie_secure']	= FALSE;
+// Secure cookie aktif otomatis saat request HTTPS. Untuk memaksa di balik proxy,
+// pastikan proxy meneruskan header X-Forwarded-Proto: https.
+$config['cookie_secure']	= $__isHttps;
 $config['cookie_httponly'] 	= TRUE;
 $config['cookie_samesite'] 	= 'Lax';
 

@@ -25,26 +25,34 @@ class Penilaian extends MY_Controller
         }
 
         $all = $this->kpi_service->hitungSemuaKaryawan($periode, null);
-        $karyawanList = $this->Kpi_model->getKaryawanAktif();
+        $karyawanList = $this->kpi_service->karyawanAktifList();
         $rows = [];
+        $adaData = false;
         foreach ($karyawanList as $k) {
             $h = $all['per_karyawan'][$k['id']] ?? null;
+            $lengkap = $h ? !empty($h['lengkap']) : false;
+            if ($h && $h['ada_data']) { $adaData = true; }
             $rows[] = [
                 'id' => $k['id'],
                 'nik' => $k['nik'],
                 'nama' => $k['nama'],
                 'jabatan' => $k['jabatan_nama'],
                 'regu' => $k['regu_nama'],
-                'nilai' => $h ? $h['nilai_akhir'] : null,
-                'nilai_bulat' => $h ? $h['nilai_akhir_bulat'] : null,
-                'skala100' => $h ? $h['nilai_skala_100'] : null,
-                'kategori' => $h ? $h['kategori'] : '-',
+                'nilai' => $lengkap ? $h['nilai_akhir'] : null,
+                'nilai_bulat' => $lengkap ? $h['nilai_akhir_bulat'] : null,
+                'skala100' => $lengkap ? $h['nilai_skala_100'] : null,
+                'kategori' => $lengkap ? $h['kategori'] : null,
                 'ada_data' => $h ? $h['ada_data'] : false,
+                'lengkap' => $lengkap,
+                'kpi_terisi' => $h ? $h['kpi_terisi'] : 0,
+                'kpi_total' => $h ? $h['kpi_total'] : 0,
             ];
         }
         usort($rows, function($a, $b) {
-            $na = $a['ada_data'] ? $a['nilai'] : -1;
-            $nb = $b['ada_data'] ? $b['nilai'] : -1;
+            // Karyawan lengkap di atas, lalu nilai tertinggi; belum lengkap di bawah.
+            if ($a['lengkap'] !== $b['lengkap']) return $a['lengkap'] ? -1 : 1;
+            $na = $a['nilai'] ?? -1;
+            $nb = $b['nilai'] ?? -1;
             return $nb <=> $na;
         });
 
@@ -53,6 +61,8 @@ class Penilaian extends MY_Controller
             'periode' => $periode,
             'periodeTersedia' => $tersedia,
             'rows' => $rows,
+            'adaData' => $adaData,
+            'periodeDisahkan' => $this->Kpi_model->isPeriodeDisahkan($periode),
         ]);
     }
 
@@ -81,22 +91,22 @@ class Penilaian extends MY_Controller
             $sampaiTanggal = null;
         }
 
-        // Untuk hitung K4 Kepala Cabang butuh avg 29 karyawan lain
-        $avgLainnya = null;
-        if ((int)$karyawan['jabatan_id'] === 8) {
-            $all = $this->kpi_service->hitungSemuaKaryawan($periode, $sampaiTanggal);
-            $hasil = $all['per_karyawan'][$karyawanId] ?? $this->kpi_service->hitungKaryawanPeriode($karyawan, $periode, $sampaiTanggal, null);
-            $avgLainnya = $all['avg_skala_100_lainnya'];
-        } else {
-            $hasil = $this->kpi_service->hitungKaryawanPeriode($karyawan, $periode, $sampaiTanggal, null);
-        }
+        // Satu jalur hitung: ambil semua karyawan sekali (cache per request), lalu
+        // pakai hasil yang sama untuk KC/K4 maupun rata-rata regu (A-19).
+        $all = $this->kpi_service->hitungSemuaKaryawan($periode, $sampaiTanggal);
+        $hasil = $all['per_karyawan'][$karyawanId]
+            ?? $this->kpi_service->hitungKaryawanPeriode($karyawan, $periode, $sampaiTanggal, null);
+        $isKepalaCabang = $this->kpi_service->isKepalaCabang($karyawan);
+        $avgLainnya = $all['avg_skala_100_lainnya'];
+        $avgLainnyaCount = $all['avg_skala_100_count'];
+        $avgLainnyaTotal = $all['avg_skala_100_total'];
 
         $feedback = $this->Feedback_model->getByKaryawanPeriode($karyawanId, $periode);
 
-        // rata-rata regu (untuk konteks karyawan)
+        // rata-rata regu (untuk konteks karyawan), reuse hasil yang sudah dihitung
         $rataRegu = null;
         if (!empty($karyawan['regu_id'])) {
-            $rekapRegu = $this->kpi_service->rekapRegu($periode, $sampaiTanggal);
+            $rekapRegu = $this->kpi_service->rekapRegu($periode, $sampaiTanggal, $all);
             $rataRegu = $rekapRegu['regu'][(int)$karyawan['regu_id']] ?? null;
         }
 
@@ -108,8 +118,12 @@ class Penilaian extends MY_Controller
             'periodeTersedia' => $tersedia,
             'hasil' => $hasil,
             'feedback' => $feedback,
+            'isKepalaCabang' => $isKepalaCabang,
             'avgLainnya' => $avgLainnya,
+            'avgLainnyaCount' => $avgLainnyaCount,
+            'avgLainnyaTotal' => $avgLainnyaTotal,
             'rataRegu' => $rataRegu,
+            'periodeDisahkan' => $this->Kpi_model->isPeriodeDisahkan($periode),
         ]);
     }
 

@@ -15,10 +15,78 @@ class Kpi_service
 {
     protected $CI;
 
+    /** Cache per request: hindari hitung/query berulang (A-19/A-20/A-21). */
+    private $cacheKaryawanAktif = null;
+    private $cacheRegu = null;
+    private $cacheJabatan = null;
+    private $cacheIndikator = null;
+    private $cacheRealisasi = [];
+    private $cacheHasil = [];
+    private $cacheSemua = [];
+    private $cacheRekapRegu = [];
+    private $cacheRekapJabatan = [];
+
     public function __construct()
     {
         $this->CI =& get_instance();
         $this->CI->load->model('Kpi_model');
+    }
+
+    /** Kosongkan cache (dipakai bila data berubah dalam satu request). */
+    public function resetCache()
+    {
+        $this->cacheKaryawanAktif = null;
+        $this->cacheRegu = null;
+        $this->cacheJabatan = null;
+        $this->cacheIndikator = null;
+        $this->cacheRealisasi = [];
+        $this->cacheHasil = [];
+        $this->cacheSemua = [];
+        $this->cacheRekapRegu = [];
+        $this->cacheRekapJabatan = [];
+    }
+
+    private function karyawanAktif()
+    {
+        if ($this->cacheKaryawanAktif === null) {
+            $this->cacheKaryawanAktif = $this->CI->Kpi_model->getKaryawanAktif();
+        }
+        return $this->cacheKaryawanAktif;
+    }
+
+    /** Daftar karyawan aktif (di-cache per request) untuk controller/view. */
+    public function karyawanAktifList()
+    {
+        return $this->karyawanAktif();
+    }
+
+    private function indikatorPerJabatan()
+    {
+        if ($this->cacheIndikator === null) {
+            $this->cacheIndikator = $this->CI->Kpi_model->getIndikatorGroupedByJabatan();
+        }
+        return $this->cacheIndikator;
+    }
+
+    /** @return array [karyawan_id][indikator_id][] baris realisasi (satu query per periode). */
+    private function realisasiPeriode($periode, $sampaiTanggal = null)
+    {
+        $key = $periode . '|' . ($sampaiTanggal !== null ? $sampaiTanggal : '');
+        if (!isset($this->cacheRealisasi[$key])) {
+            $this->cacheRealisasi[$key] = $this->CI->Kpi_model->getRealisasiBatch($periode, $sampaiTanggal);
+        }
+        return $this->cacheRealisasi[$key];
+    }
+
+    /**
+     * Cek apakah karyawan adalah Kepala Cabang. Memakai nama jabatan (konstanta
+     * JABATAN_KEPALA_CABANG) supaya tidak bergantung pada id auto increment.
+     */
+    public function isKepalaCabang($karyawan)
+    {
+        return is_array($karyawan)
+            && isset($karyawan['jabatan_nama'])
+            && $karyawan['jabatan_nama'] === JABATAN_KEPALA_CABANG;
     }
 
     /** Konversi capaian (%) ke skor 1-5. */
@@ -44,34 +112,44 @@ class Kpi_service
 
     /**
      * Hitung realisasi gabungan dari sekumpulan baris kpi_realisasi untuk satu indikator.
-     * $rows: array of ['pembilang'=>, 'penyebut'=>]
+     * $rows: array of ['pembilang'=>, 'penyebut'=>, 'tanggal'?, 'id'?]
      */
     public function hitungRealisasi($tipeData, $rows)
     {
         $sumPembilang = 0.0;
         $sumPenyebut = 0.0;
         $count = 0;
-        $last = null;
         foreach ($rows as $r) {
             $sumPembilang += (float)$r['pembilang'];
             $sumPenyebut += (float)$r['penyebut'];
             $count++;
-            $last = (float)$r['pembilang'];
         }
         if ($count === 0) return null; // belum ada data
 
         switch ($tipeData) {
             case 'persen':
-                // SUM(pembilang) / SUM(penyebut) * 100
-                return $sumPenyebut > 0 ? ($sumPembilang / $sumPenyebut) * 100.0 : 0.0;
+                // SUM(pembilang) / SUM(penyebut) * 100. Penyebut 0 = belum ada data (A-11).
+                return $sumPenyebut > 0 ? ($sumPembilang / $sumPenyebut) * 100.0 : null;
             case 'jumlah':
                 return $sumPembilang;
             case 'rata_rata':
-                // SUM(pembilang) / SUM(penyebut) (penyebut = jumlah responden/hari)
-                return $sumPenyebut > 0 ? ($sumPembilang / $sumPenyebut) : 0.0;
+                // SUM(pembilang) / SUM(penyebut) (penyebut = jumlah responden/hari).
+                // Penyebut 0 = belum ada data (A-11).
+                return $sumPenyebut > 0 ? ($sumPembilang / $sumPenyebut) : null;
             case 'langsung':
-                // nilai bulanan apa adanya; jika ada beberapa entri pakai yang terakhir (atau satu-satunya)
-                return $last;
+                // Nilai bulanan = entri tanggal terbaru (tanggal DESC, id DESC).
+                // Diurutkan di sini agar deterministik walau $rows tidak terurut (A-12).
+                $terbaru = null;
+                foreach ($rows as $r) {
+                    $tgl = isset($r['tanggal']) ? (string)$r['tanggal'] : '';
+                    $id = isset($r['id']) ? (int)$r['id'] : 0;
+                    if ($terbaru === null
+                        || $tgl > $terbaru['tanggal']
+                        || ($tgl === $terbaru['tanggal'] && $id > $terbaru['id'])) {
+                        $terbaru = ['tanggal' => $tgl, 'id' => $id, 'nilai' => (float)$r['pembilang']];
+                    }
+                }
+                return $terbaru !== null ? $terbaru['nilai'] : null;
             default:
                 return $sumPembilang;
         }
@@ -96,15 +174,33 @@ class Kpi_service
     /**
      * Ambil indikator untuk karyawan (berdasarkan jabatan) + realisasi teragregasi untuk periode.
      * $periode: 'YYYY-MM'. $sampaiTanggal: 'YYYY-MM-DD' atau null (seluruh bulan).
-     * Return: ['indikator'=>[...], 'nilai_akhir'=>, 'nilai_skala_100'=>, 'kategori'=>, 'sementara'=>bool, 'ada_data'=>bool]
+     *
+     * Aturan kelengkapan (A-09): nilai akhir hanya dihitung jika SEMUA indikator
+     * sudah punya realisasi. Jika belum lengkap, nilai_akhir/kategori = null dan
+     * status "Belum lengkap (x dari y KPI)" ditampilkan oleh view. Perbedaan
+     * "belum diisi" (realisasi null) vs nilai 0 tetap dijaga.
+     *
+     * Return: ['indikator'=>[...], 'nilai_akhir'=>, 'nilai_skala_100'=>, 'kategori'=>,
+     *          'sementara'=>bool, 'ada_data'=>bool, 'lengkap'=>bool,
+     *          'kpi_terisi'=>int, 'kpi_total'=>int]
      */
     public function hitungKaryawanPeriode($karyawan, $periode, $sampaiTanggal = null, $avgSkala100Lainnya = null)
     {
-        $indikator = $this->CI->Kpi_model->getIndikatorByJabatan($karyawan['jabatan_id']);
+        $karyawanId = (int)$karyawan['id'];
+        $cacheKey = $karyawanId . '|' . $periode . '|' . ($sampaiTanggal !== null ? $sampaiTanggal : '')
+            . '|' . ($avgSkala100Lainnya !== null ? sprintf('%.6f', (float)$avgSkala100Lainnya) : '-');
+        if (isset($this->cacheHasil[$cacheKey])) {
+            return $this->cacheHasil[$cacheKey];
+        }
+
+        $indikator = $this->indikatorPerJabatan()[(int)$karyawan['jabatan_id']] ?? [];
+        $realisasiKaryawan = $this->realisasiPeriode($periode, $sampaiTanggal)[$karyawanId] ?? [];
+
         $hasil = [];
         $totalNilai = 0.0;
         $adaData = false;
         $sementara = false;
+        $terisi = 0;
 
         // Tentukan mode sementara: jika sampaiTanggal diisi dan bukan hari terakhir bulan tsb
         if ($sampaiTanggal) {
@@ -115,27 +211,38 @@ class Kpi_service
         }
 
         foreach ($indikator as $ind) {
-            $row = $this->hitungSatuIndikator($karyawan, $ind, $periode, $sampaiTanggal, $avgSkala100Lainnya);
-            if ($row['realisasi'] !== null) $adaData = true;
+            $rows = $realisasiKaryawan[(int)$ind['id']] ?? [];
+            $row = $this->hitungSatuIndikator($ind, $rows, $avgSkala100Lainnya);
+            if ($row['realisasi'] !== null) {
+                $adaData = true;
+                $terisi++;
+            }
             $totalNilai += $row['kontribusi'];
             $hasil[] = $row;
         }
 
-        $nilaiAkhir = $totalNilai; // skala 1-5
-        $nilaiBulat = round($nilaiAkhir, 2);
-        return [
+        $totalKpi = count($indikator);
+        $lengkap = ($totalKpi > 0 && $terisi === $totalKpi);
+        $nilaiAkhir = $lengkap ? $totalNilai : null; // skala 1-5, hanya jika lengkap
+
+        $out = [
             'indikator' => $hasil,
             'nilai_akhir' => $nilaiAkhir,
-            'nilai_akhir_bulat' => $nilaiBulat,
-            'nilai_skala_100' => ($nilaiAkhir / 5.0) * 100.0,
-            'kategori' => $this->kategori($nilaiAkhir),
+            'nilai_akhir_bulat' => $nilaiAkhir !== null ? round($nilaiAkhir, 2) : null,
+            'nilai_skala_100' => $nilaiAkhir !== null ? ($nilaiAkhir / 5.0) * 100.0 : null,
+            'kategori' => $nilaiAkhir !== null ? $this->kategori($nilaiAkhir) : null,
             'sementara' => $sementara,
             'ada_data' => $adaData,
+            'lengkap' => $lengkap,
+            'kpi_terisi' => $terisi,
+            'kpi_total' => $totalKpi,
         ];
+        $this->cacheHasil[$cacheKey] = $out;
+        return $out;
     }
 
-    /** Hitung satu indikator. $avgSkala100Lainnya dipakai khusus K4 Kepala Cabang (otomatis). */
-    protected function hitungSatuIndikator($karyawan, $ind, $periode, $sampaiTanggal, $avgSkala100Lainnya)
+    /** Hitung satu indikator dari baris realisasi yang sudah di-batch. */
+    protected function hitungSatuIndikator($ind, $rows, $avgSkala100Lainnya)
     {
         $realisasi = null;
 
@@ -143,7 +250,6 @@ class Kpi_service
         if ($ind['sumber'] === 'otomatis') {
             $realisasi = $avgSkala100Lainnya; // bisa null jika belum dihitung
         } else {
-            $rows = $this->CI->Kpi_model->getRealisasiRows($karyawan['id'], $ind['id'], $periode, $sampaiTanggal);
             $realisasi = $this->hitungRealisasi($ind['tipe_data'], $rows);
         }
 
@@ -176,15 +282,25 @@ class Kpi_service
     /**
      * Hitung nilai semua karyawan aktif untuk periode. Kepala Cabang dihitung PALING AKHIR
      * karena K4-nya bergantung pada rata-rata 29 karyawan lain.
+     *
+     * Hanya karyawan yang KPI-nya LENGKAP yang masuk rata-rata (A-10). Karyawan
+     * belum lengkap tetap dikembalikan agar bisa ditampilkan statusnya, tetapi
+     * tidak memengaruhi agregat. Hitungan "n dari m karyawan" disertakan.
+     *
      * Return array keyed by karyawan_id.
      */
     public function hitungSemuaKaryawan($periode, $sampaiTanggal = null)
     {
-        $karyawanList = $this->CI->Kpi_model->getKaryawanAktif();
+        $cacheKey = $periode . '|' . ($sampaiTanggal !== null ? $sampaiTanggal : '');
+        if (isset($this->cacheSemua[$cacheKey])) {
+            return $this->cacheSemua[$cacheKey];
+        }
+
+        $karyawanList = $this->karyawanAktif();
         $nonKepala = [];
         $kepala = null;
         foreach ($karyawanList as $k) {
-            if ((int)$k['jabatan_id'] === 8) { // Kepala Cabang
+            if ($this->isKepalaCabang($k)) {
                 $kepala = $k;
             } else {
                 $nonKepala[] = $k;
@@ -197,7 +313,7 @@ class Kpi_service
         foreach ($nonKepala as $k) {
             $h = $this->hitungKaryawanPeriode($k, $periode, $sampaiTanggal, null);
             $result[$k['id']] = $h;
-            if ($h['ada_data']) {
+            if ($h['lengkap']) {
                 $sumSkala100 += $h['nilai_skala_100'];
                 $countSkala++;
             }
@@ -208,18 +324,46 @@ class Kpi_service
             $result[$kepala['id']] = $this->hitungKaryawanPeriode($kepala, $periode, $sampaiTanggal, $avgSkala100Lainnya);
         }
 
-        return ['per_karyawan' => $result, 'avg_skala_100_lainnya' => $avgSkala100Lainnya];
+        $out = [
+            'per_karyawan' => $result,
+            'avg_skala_100_lainnya' => $avgSkala100Lainnya,
+            'avg_skala_100_count' => $countSkala,
+            'avg_skala_100_total' => count($nonKepala),
+            'karyawan_total' => count($karyawanList),
+        ];
+        $this->cacheSemua[$cacheKey] = $out;
+        return $out;
     }
 
-    /** Rekap per regu (rata-rata nilai akhir anggota, termasuk ketua). */
-    public function rekapRegu($periode, $sampaiTanggal = null)
+    /**
+     * Rekap per regu (rata-rata nilai akhir anggota yang LENGKAP, termasuk ketua).
+     * $all boleh dioper dari hitungSemuaKaryawan() agar tidak dihitung ulang.
+     */
+    public function rekapRegu($periode, $sampaiTanggal = null, $all = null)
     {
-        $all = $this->hitungSemuaKaryawan($periode, $sampaiTanggal);
-        $karyawanList = $this->CI->Kpi_model->getKaryawanAktif();
-        $regu = $this->CI->Kpi_model->getRegu();
+        $cacheKey = $periode . '|' . ($sampaiTanggal !== null ? $sampaiTanggal : '') . '|' . ($all === null ? 'auto' : 'given');
+        if ($all === null && isset($this->cacheRekapRegu[$cacheKey])) {
+            return $this->cacheRekapRegu[$cacheKey];
+        }
+
+        if ($all === null) {
+            $all = $this->hitungSemuaKaryawan($periode, $sampaiTanggal);
+        }
+        $karyawanList = $this->karyawanAktif();
+        if ($this->cacheRegu === null) {
+            $this->cacheRegu = $this->CI->Kpi_model->getRegu();
+        }
+        $regu = $this->cacheRegu;
         $byRegu = [];
         foreach ($regu as $r) {
-            $byRegu[$r['id']] = ['id' => $r['id'], 'nama' => $r['nama'], 'total' => 0.0, 'count' => 0, 'anggota' => []];
+            $byRegu[$r['id']] = [
+                'id' => $r['id'],
+                'nama' => $r['nama'],
+                'total' => 0.0,
+                'count' => 0,
+                'jumlah_anggota' => 0,
+                'anggota' => [],
+            ];
         }
         foreach ($karyawanList as $k) {
             if (empty($k['regu_id'])) continue; // Admin & Kepala Cabang tidak masuk regu
@@ -232,8 +376,12 @@ class Kpi_service
                 'nilai_bulat' => $h['nilai_akhir_bulat'],
                 'kategori' => $h['kategori'],
                 'ada_data' => $h['ada_data'],
+                'lengkap' => $h['lengkap'],
+                'kpi_terisi' => $h['kpi_terisi'],
+                'kpi_total' => $h['kpi_total'],
             ];
-            if ($h['ada_data']) {
+            $byRegu[$rid]['jumlah_anggota']++;
+            if ($h['lengkap']) {
                 $byRegu[$rid]['total'] += $h['nilai_akhir'];
                 $byRegu[$rid]['count']++;
             }
@@ -244,23 +392,46 @@ class Kpi_service
             $r['kategori'] = $r['rata_rata'] !== null ? $this->kategori($r['rata_rata']) : '-';
         }
         unset($r);
-        return ['regu' => $byRegu, 'per_karyawan' => $all['per_karyawan'], 'avg_skala_100_lainnya' => $all['avg_skala_100_lainnya']];
+        $out = [
+            'regu' => $byRegu,
+            'per_karyawan' => $all['per_karyawan'],
+            'avg_skala_100_lainnya' => $all['avg_skala_100_lainnya'],
+            'avg_skala_100_count' => $all['avg_skala_100_count'],
+            'avg_skala_100_total' => $all['avg_skala_100_total'],
+            'karyawan_total' => $all['karyawan_total'],
+        ];
+        if ($all !== null) {
+            $this->cacheRekapRegu[$cacheKey] = $out;
+        }
+        return $out;
     }
 
-    /** Rekap per jabatan (rata-rata nilai akhir). */
-    public function rekapJabatan($periode, $sampaiTanggal = null)
+    /** Rekap per jabatan (rata-rata nilai akhir karyawan lengkap). $all opsional. */
+    public function rekapJabatan($periode, $sampaiTanggal = null, $all = null)
     {
-        $all = $this->hitungSemuaKaryawan($periode, $sampaiTanggal);
-        $karyawanList = $this->CI->Kpi_model->getKaryawanAktif();
-        $jabatan = $this->CI->Kpi_model->getJabatan();
+        $cacheKey = $periode . '|' . ($sampaiTanggal !== null ? $sampaiTanggal : '') . '|' . ($all === null ? 'auto' : 'given');
+        if ($all === null && isset($this->cacheRekapJabatan[$cacheKey])) {
+            return $this->cacheRekapJabatan[$cacheKey];
+        }
+
+        if ($all === null) {
+            $all = $this->hitungSemuaKaryawan($periode, $sampaiTanggal);
+        }
+        $karyawanList = $this->karyawanAktif();
+        if ($this->cacheJabatan === null) {
+            $this->cacheJabatan = $this->CI->Kpi_model->getJabatan();
+        }
+        $jabatan = $this->cacheJabatan;
         $by = [];
         foreach ($jabatan as $j) {
-            $by[$j['id']] = ['id'=>$j['id'],'nama'=>$j['nama'],'total'=>0.0,'count'=>0];
+            $by[$j['id']] = ['id'=>$j['id'],'nama'=>$j['nama'],'total'=>0.0,'count'=>0,'jumlah'=>0];
         }
         foreach ($karyawanList as $k) {
             $h = $all['per_karyawan'][$k['id']] ?? null;
-            if (!$h || !$h['ada_data']) continue;
+            if (!$h) continue;
             $jid = (int)$k['jabatan_id'];
+            $by[$jid]['jumlah']++;
+            if (!$h['lengkap']) continue;
             $by[$jid]['total'] += $h['nilai_akhir'];
             $by[$jid]['count']++;
         }
@@ -270,7 +441,25 @@ class Kpi_service
             $j['kategori'] = $j['rata_rata'] !== null ? $this->kategori($j['rata_rata']) : '-';
         }
         unset($j);
+        if ($all !== null) {
+            $this->cacheRekapJabatan[$cacheKey] = $by;
+        }
         return $by;
+    }
+
+    /**
+     * Label status konsisten untuk dashboard/rekap/detail/pengesahan (A-09/A-33).
+     * Karyawan lengkap memakai kategori; belum lengkap menyebut x dari y KPI.
+     */
+    public function labelKelengkapan($hasil)
+    {
+        if (!empty($hasil['lengkap'])) {
+            return $hasil['kategori'] !== null ? $hasil['kategori'] : 'Lengkap';
+        }
+        if (!empty($hasil['ada_data'])) {
+            return 'Belum lengkap (' . (int)$hasil['kpi_terisi'] . ' dari ' . (int)$hasil['kpi_total'] . ' KPI)';
+        }
+        return 'Belum ada data';
     }
 
     /** Format angka tampil: bulatkan wajar. */
@@ -278,5 +467,41 @@ class Kpi_service
     {
         if ($num === null) return '-';
         return number_format((float)$num, $dec, ',', '.');
+    }
+
+    /** Label status periode yang konsisten di seluruh halaman (A-33). */
+    public function labelPeriode($disahkan)
+    {
+        return $disahkan ? 'Disahkan' : 'Terbuka';
+    }
+
+    /** Kelas badge Tailwind untuk label status/kategori (A-33, satu sumber). */
+    public function kelasBadge($label)
+    {
+        switch ($label) {
+            case 'Sangat Baik':
+                return 'bg-emerald-100 text-emerald-800';
+            case 'Baik':
+                return 'bg-green-100 text-green-800';
+            case 'Cukup':
+                return 'bg-amber-100 text-amber-800';
+            case 'Kurang':
+                return 'bg-orange-100 text-orange-800';
+            case 'Sangat Kurang':
+                return 'bg-red-100 text-red-800';
+            case 'Disahkan':
+                return 'bg-emerald-100 text-emerald-800';
+            case 'Terbuka':
+                return 'bg-amber-100 text-amber-800';
+            case 'Sementara':
+                return 'bg-blue-100 text-blue-800';
+            case 'Belum ada data':
+                return 'bg-stone-100 text-stone-700';
+            default:
+                if (strpos((string)$label, 'Belum lengkap') === 0) {
+                    return 'bg-amber-100 text-amber-800';
+                }
+                return 'bg-stone-100 text-stone-700';
+        }
     }
 }

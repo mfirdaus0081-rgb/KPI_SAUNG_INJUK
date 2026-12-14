@@ -1,5 +1,12 @@
 RewriteEngine On
 
+# Jangan tampilkan daftar isi direktori (mis. /docs/).
+Options -Indexes
+
+# Block .git directory (source history) everywhere.
+# (?i) wajib: filesystem Windows case-insensitive, jadi /.GIT/ juga harus ditolak.
+RedirectMatch 404 (?i)/\.(git|svn|hg)(/|$)
+
 # Block direct access to all dotfiles (.env, .gitignore, .htaccess, ...)
 <FilesMatch "^\.">
 	Require all denied
@@ -26,6 +33,9 @@ RewriteEngine On
 		Deny from all
 	</IfModule>
 </Files>
+
+# Block sensitive runtime directories (logs, sessions, cache) from web access.
+RewriteRule (^|/)(application/(logs|cache/sessions)|system)/ - [F,L]
 
 # Force HTTPS on production (skip localhost so local dev keeps working).
 # RewriteCond %{HTTPS} off

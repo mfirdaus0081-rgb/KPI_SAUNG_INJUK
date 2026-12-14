@@ -52,8 +52,11 @@
  *     production
  *
  * NOTE: If you change these, also change the error_reporting() code below
+ *
+ * Default is production for safety. To enable development mode locally,
+ * set the CI_ENV environment variable to "development" (see AGENTS.md).
  */
-	define('ENVIRONMENT', isset($_SERVER['CI_ENV']) ? $_SERVER['CI_ENV'] : 'development');
+	define('ENVIRONMENT', isset($_SERVER['CI_ENV']) ? $_SERVER['CI_ENV'] : 'production');
 	date_default_timezone_set('Asia/Jakarta');
 
 /*
